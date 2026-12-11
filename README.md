@@ -343,6 +343,19 @@ Requires a recent stable Rust (2024 edition). `cargo test` runs the test suite.
 
 The bot shuts down gracefully on SIGINT.
 
+### Checking language detection
+
+`en_ru_le_bot detect` prints the language of a message read from stdin, as the
+bot sees it: `en`, `ru`, `other`, `mixed` or `too-short`. No configuration
+needed. `-v` logs the intermediate steps to stderr (model input and scores,
+cleaned text, charset share, dictionary words, letter counts). `--day en|ru|free`
+sets the language of the day, which decides what's checked; it defaults to `en`,
+which runs every check.
+
+```sh
+echo "Сейчас 13:22." | en_ru_le_bot detect -v
+```
+
 ### Version
 
 `en_ru_le_bot --version` prints the version embedded at build time (it doesn't

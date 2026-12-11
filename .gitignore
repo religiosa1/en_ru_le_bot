@@ -7,3 +7,4 @@ node_modules
 /models/*
 !/models/lid-chat.ftz
 __pycache__/
+/en_ru_le_bot

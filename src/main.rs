@@ -1,5 +1,5 @@
 use std::env;
-use std::io::{IsTerminal, stdout};
+use std::io::{IsTerminal, Read, stderr, stdin, stdout};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -12,7 +12,8 @@ use teloxide::update_listeners::Polling;
 use tracing::{error, info};
 
 use en_ru_le_bot::bot::{self, App};
-use en_ru_le_bot::lid::Lid;
+use en_ru_le_bot::langday::{Lang, checkable_text, detect_en_ru, detect_other_language};
+use en_ru_le_bot::lid::{self, Lid};
 use en_ru_le_bot::state::Store;
 use en_ru_le_bot::{VERSION, alarm, captcha, commands, members};
 
@@ -46,10 +47,11 @@ fn state_path() -> String {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    if env::args()
-        .skip(1)
-        .any(|arg| arg == "--version" || arg == "-V")
-    {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "detect") {
+        return detect(&args[1..]);
+    }
+    if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         println!("en_ru_le_bot {VERSION}");
         return Ok(());
     }
@@ -102,6 +104,74 @@ async fn main() -> anyhow::Result<()> {
             LoggingErrorHandler::with_custom_text("Polling error"),
         )
         .await;
+    Ok(())
+}
+
+/// `detect [-v] [--day en|ru|free]`: language of a message from stdin, as the bot sees it.
+///
+/// Prints en, ru, other, mixed or too-short; -v logs the intermediate steps to stderr.
+/// The day defaults to en, as English days run every check.
+fn detect(args: &[String]) -> anyhow::Result<()> {
+    let mut verbose = false;
+    let mut day = Some(Lang::En);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-v" | "--verbose" => verbose = true,
+            "--day" => {
+                day = match args.next().map(String::as_str) {
+                    Some("en") => Some(Lang::En),
+                    Some("ru") => Some(Lang::Ru),
+                    Some("free") => None,
+                    other => bail!(
+                        "--day must be en, ru or free, got {}",
+                        other.unwrap_or("nothing")
+                    ),
+                }
+            }
+            other => {
+                bail!("unknown detect argument {other:?}, usage: detect [-v] [--day en|ru|free]")
+            }
+        }
+    }
+    if verbose {
+        tracing_subscriber::fmt()
+            .with_env_filter("en_ru_le_bot=debug")
+            .with_writer(stderr)
+            .with_ansi(stderr().is_terminal())
+            .without_time()
+            .with_target(false)
+            .init();
+    }
+
+    let mut text = String::new();
+    stdin().read_to_string(&mut text).context("read stdin")?;
+    let lid = Lid::embedded()?;
+    if verbose {
+        eprintln!("Model input: {:?}", lid::normalize(&text));
+        for detection in lid.predict(&text, 4) {
+            eprintln!(
+                "  {:<8} {:.3}",
+                detection.label.name(),
+                detection.confidence
+            );
+        }
+    }
+
+    let verdict = match checkable_text(&text) {
+        None => "too-short",
+        Some(cleaned) => {
+            if verbose {
+                eprintln!("Cleaned text: {cleaned:?}");
+            }
+            if detect_other_language(&lid, &text, &cleaned, day).is_some() {
+                "other"
+            } else {
+                detect_en_ru(&cleaned).map_or("mixed", Lang::code)
+            }
+        }
+    };
+    println!("{verdict}");
     Ok(())
 }
 

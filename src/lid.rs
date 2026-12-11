@@ -75,15 +75,21 @@ impl Lid {
 
     /// Most likely label of a raw message text, None if there's nothing to detect.
     pub fn detect(&self, text: &str) -> Option<Detection> {
-        let prediction = self
-            .0
-            .predict(&normalize(text), 1, 0.0)
+        self.predict(text, 1).into_iter().next()
+    }
+
+    /// Up to `k` most likely labels of a raw message text, the most likely first.
+    pub fn predict(&self, text: &str, k: usize) -> Vec<Detection> {
+        self.0
+            .predict(&normalize(text), k, 0.0)
             .into_iter()
-            .next()?;
-        Some(Detection {
-            label: Label::from_fasttext(&prediction.label)?,
-            confidence: prediction.prob,
-        })
+            .filter_map(|prediction| {
+                Some(Detection {
+                    label: Label::from_fasttext(&prediction.label)?,
+                    confidence: prediction.prob,
+                })
+            })
+            .collect()
     }
 }
 

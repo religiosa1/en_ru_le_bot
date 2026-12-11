@@ -96,9 +96,10 @@ static LATIN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Latin}").unw
 const REQUIRED_LANGUAGE_RATE: f64 = 1.7;
 
 /// Main language of a message by letter counts, None if it's mixed or has no letters.
-fn detect_en_ru(text: &str) -> Option<Lang> {
+pub fn detect_en_ru(text: &str) -> Option<Lang> {
     let ru = CYRILLIC_RE.find_iter(text).count() as f64;
     let en = LATIN_RE.find_iter(text).count() as f64;
+    debug!(cyrillic = ru, latin = en, "Letter counts");
     match (ru, en) {
         (0.0, 0.0) => None,
         (0.0, _) => Some(Lang::En),
@@ -133,7 +134,11 @@ fn is_cyrillic(c: char) -> bool {
 /// Detects languages with a script other than cyrillic or latin, e.g. arabic or chinese.
 fn detect_bad_lang_by_charset(text: &str) -> bool {
     let allowed = |c: char| c.is_ascii_alphabetic() || "ïëöÏËÖ".contains(c) || is_cyrillic(c);
-    charset_rate(text, allowed).is_some_and(|rate| rate < CHARSET_MATCH_RATE)
+    let rate = charset_rate(text, allowed);
+    if let Some(rate) = rate {
+        debug!(rate, threshold = CHARSET_MATCH_RATE, "non-foreign script");
+    }
+    rate.is_some_and(|rate| rate < CHARSET_MATCH_RATE)
 }
 
 /// True for mostly cyrillic texts, and for texts without letters.
@@ -270,15 +275,15 @@ pub fn detect_other_language(
     // Filtering out false positives by checking words against the most common en/ru vocab.
     // Less effective for russian due to declension/conjugation, hence the threshold below 100%.
     let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
-    let unknown: Vec<&str> = words
+    let (known, unknown): (Vec<&str>, Vec<&str>) = words
         .iter()
         .map(String::as_str)
-        .filter(|w| !EN_WORDS.contains(w) && !RU_WORDS.contains(w))
-        .collect();
+        .partition(|w| EN_WORDS.contains(w) || RU_WORDS.contains(w));
     let has_plenty_unknown_words =
         unknown.len() as f64 / words.len() as f64 > UNKNOWN_WORDS_THRESHOLD;
     info!(
         ?detection,
+        ?known,
         ?unknown,
         total_words = words.len(),
         has_plenty_unknown_words,
