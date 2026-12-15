@@ -11,14 +11,18 @@
 //!   expire, means a mute straight away, without warnings.
 
 use chrono::Utc;
+use teloxide::RequestError;
 use teloxide::payloads::setters::*;
 use teloxide::prelude::*;
 use teloxide::types::{ChatPermissions, ReplyParameters, User};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::bot::App;
 use crate::langday::{Lang, LangViolation};
 use crate::state::{State, UserRef, Violation, now_ms};
+
+/// Max words of the offending message quoted in the warning.
+const QUOTE_WORDS: usize = 15;
 
 /// Registers a violation, prolonging the expiry of earlier ones. Returns the number of violations.
 fn register(state: &mut State, user_id: u64, username: Option<&str>, now: u64) -> u32 {
@@ -58,10 +62,7 @@ pub async fn punish(
     user: &User,
     violation: &LangViolation,
 ) -> anyhow::Result<()> {
-    let reply = |text: String| {
-        bot.send_message(msg.chat.id, text)
-            .reply_parameters(ReplyParameters::new(msg.id))
-    };
+    let reply = |text: String| reply_quoting(bot, msg, text);
     let warning = warning_message(violation.day);
     let settings = app.settings();
     if !settings.mute_enabled {
@@ -109,6 +110,45 @@ pub async fn punish(
     };
     reply(text.into()).await?;
     Ok(())
+}
+
+/// Replies quoting the start of the message, so edits or deletion don't hide what was written.
+async fn reply_quoting(bot: &Bot, msg: &Message, text: String) -> Result<Message, RequestError> {
+    let params = ReplyParameters::new(msg.id);
+    let quote = msg.text().map(quote_of).unwrap_or_default();
+    if !quote.is_empty() {
+        let quoted = bot
+            .send_message(msg.chat.id, &text)
+            .reply_parameters(params.clone().quote(quote.into()))
+            .await;
+        match quoted {
+            // The quote must match the original exactly, formatting included, which can fail.
+            // Only API errors are retried: after a network one the message may be sent already.
+            Err(RequestError::Api(err)) => warn!(%err, "Couldn't quote, replying without a quote"),
+            result => return result,
+        }
+    }
+    bot.send_message(msg.chat.id, text)
+        .reply_parameters(params)
+        .await
+}
+
+/// First line of the text, cut to `QUOTE_WORDS` words.
+fn quote_of(text: &str) -> &str {
+    let line = text.lines().next().unwrap_or_default().trim();
+    let mut words = 0;
+    let mut after_space = true;
+    for (i, c) in line.char_indices() {
+        let space = c.is_whitespace();
+        if after_space && !space {
+            if words == QUOTE_WORDS {
+                return line[..i].trim_end();
+            }
+            words += 1;
+        }
+        after_space = space;
+    }
+    line
 }
 
 fn warning_message(day: Option<Lang>) -> &'static str {
@@ -174,6 +214,17 @@ mod tests {
         assert_eq!(pardon(&mut state, &UserRef::Id(2)), Some(2));
         assert_eq!(pardon_all(&mut state), [3]);
         assert!(state.violations.is_empty());
+    }
+
+    #[test]
+    fn quotes_first_line_up_to_max_words() {
+        assert_eq!(quote_of("  hello  there \nsecond line"), "hello  there");
+        let long = (1..=20)
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(quote_of(&long), "1 2 3 4 5 6 7 8 9 10 11 12 13 14 15");
+        assert_eq!(quote_of(""), "");
     }
 
     #[test]

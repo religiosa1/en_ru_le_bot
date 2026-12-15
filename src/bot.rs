@@ -213,6 +213,7 @@ mod tests {
             "Hey, today is a Russian day. Try to speak Russian!\n\nThis is your 1st warning."
         );
         assert_eq!(sent[0]["reply_parameters"]["message_id"], 1);
+        assert_eq!(sent[0]["reply_parameters"]["quote"], EN_TEXT);
         assert_eq!(t.app.store.read(|s| s.violations[&USER_ID].count), 1);
     }
 
